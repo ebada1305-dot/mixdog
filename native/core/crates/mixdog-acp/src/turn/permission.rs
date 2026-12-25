@@ -131,8 +131,9 @@ impl Reply<'_> {
             };
             match judged {
                 Judged::Allowed => {
-                    // Only auto-approve one-call options; lasting-only requests still ask on the card.
-                    if let Some(allow) = once.clone() {
+                    // Only auto-approve one-call options; lasting-only requests still ask on the card, as does every
+                    // request of an agent whose preset leaves each one to the user.
+                    if let Some(allow) = once.clone().filter(|_| !self.session.preset.quirks.always_ask_user) {
                         self.mark(CallMark::ToolCall).await;
                         return Ok(outcome(Some(allow)));
                     }

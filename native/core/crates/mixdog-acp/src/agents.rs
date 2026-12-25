@@ -1661,8 +1661,12 @@ impl Agents {
                 }
             })
         };
-        let make_handed =
-            || self.tools.get().map(|tools| crate::mcp::Handover { thread: thread.clone(), tools: tools.clone(), bridge: self.parts.mcp_bridge.clone() });
+        let make_handed = || {
+            self.tools
+                .get()
+                .filter(|_| preset.quirks.hand_over_tools)
+                .map(|tools| crate::mcp::Handover { thread: thread.clone(), tools: tools.clone(), bridge: self.parts.mcp_bridge.clone() })
+        };
         let (stored, held) = stored.map(|stored| (stored.session_id, stored.prompt)).unzip();
         let held = held.flatten();
         self.ensure_shared_storage_lock(preset).await;

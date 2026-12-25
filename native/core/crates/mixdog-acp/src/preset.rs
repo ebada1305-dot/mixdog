@@ -118,6 +118,11 @@ pub struct Quirks {
     /// Measured plain-text density (hundredths of chars/token, e.g. `300` = 3.00) when this agent's tokenizer is
     /// denser than `estimate_tokens`'s default 4.0 floor; `None` uses the default 4.0 floor.
     pub chars_per_token_x100: Option<u16>,
+    /// Every permission request for the agent's own work is asked of the user on the approval card: the session's own
+    /// judgement that such a call would pass does not answer it. What the user approved for the session still does.
+    pub always_ask_user: bool,
+    /// Sessions are handed Mixdog's tools. Off, the agent works with its own alone.
+    pub hand_over_tools: bool,
 }
 
 /// Which of the models an agent lists a preset runs, by the start of a model's id.
@@ -635,12 +640,68 @@ fn antigravity_quirks() -> Quirks {
         context_window_caps: vec![("gpt-oss".into(), 128_000), ("gemini-4-".into(), 256_000), ("gemini-".into(), 256_000), ("claude-".into(), 256_000)],
         default_context_window_cap: None,
         chars_per_token_x100: None,
+        always_ask_user: false,
+        hand_over_tools: true,
     }
 }
 
-/// The ACP agent presets Mixdog ships.
+/// The ACP agent presets this build ships: Codex, and only where the launcher names its adapter. With no adapter named
+/// there is none, as in the upstream build.
 pub fn builtin() -> Vec<AgentPreset> {
-    Vec::new()
+    let set = |name: &str| std::env::var(name).ok().filter(|value| !value.trim().is_empty());
+    let node = set("MIXDOG_CODEX_ACP_NODE").unwrap_or_else(|| "node".into());
+    set("MIXDOG_CODEX_ACP_ENTRY").map(|entry| codex_preset(node, entry)).into_iter().collect()
+}
+
+/// Codex through its ACP adapter (`codex-acp`), a script `node` runs. It works with its own tools under its own
+/// sandbox, starts read-only, and every permission it asks for is the user's to answer. It signs in as the Codex CLI of
+/// this machine already is (`CODEX_PATH` names that CLI): Mixdog neither installs, updates nor signs in to it.
+fn codex_preset(node: String, entry: String) -> AgentPreset {
+    AgentPreset {
+        id: "codex".into(),
+        label: "Codex".into(),
+        tool_prefix: "codex".into(),
+        provider: "acp-codex".into(),
+        command: node,
+        args: vec![entry.clone()],
+        scope: ProcessScope::PerSession,
+        own_tools_off: None,
+        version_args: vec![entry, "--version".into()],
+        env: vec![("INITIAL_AGENT_MODE".into(), "read-only".into())],
+        // The adapter whose permission modes this preset was written against.
+        minimum_version: Version::new(2, 18, 0),
+        quirks: Quirks {
+            reopen: Reopen::Resume,
+            system_prompt_append: None,
+            reopen_takes_prompt: false,
+            replies_without_prompt: false,
+            mcp_tool_name: None,
+            mcp_call_deadline: None,
+            account_refusals: Vec::new(),
+            failure_mark: None,
+            quota_notice_prefix: None,
+            signed_out_failures: vec!["Authentication required".into()],
+            lost_session_failures: Vec::new(),
+            effort_tiers: Vec::new(),
+            own_orchestration: Vec::new(),
+            plan_name: None,
+            model_scope: ModelScope::ExceptPrefixes(Vec::new()),
+            runs_default: true,
+            append_tool_guidance: false,
+            mcp_max_output_bytes: None,
+            max_inline_text_bytes: None,
+            fs_read_text_file: false,
+            context_window_caps: Vec::new(),
+            default_context_window_cap: None,
+            chars_per_token_x100: None,
+            always_ask_user: true,
+            hand_over_tools: false,
+        },
+        distribution: Distribution::Cli { installer: None, installed_at: Vec::new(), update_args: None },
+        login: None,
+        usage: None,
+        same_quota_as: None,
+    }
 }
 
 /// Test-only preset fixtures for exercising the generic ACP runner, registry, login, quota, and session tests.

@@ -116,8 +116,7 @@ impl Reply<'_> {
         let Some(agent_id) = Box::pin(self.call_card(&request)).await? else { return Ok(outcome(None)) };
         let call = &self.calls[&agent_id];
         let name = call.tool.name(self.cards());
-        // A preset that pins its permission mode remembers no approval: without a key none is offered, kept or applied.
-        let key = call.tool.grant_key(self.agent()).filter(|_| self.session.preset.quirks.session_mode.is_none());
+        let key = call.tool.grant_key(self.agent());
         // Work of a kind Mixdog has a tool for (a read, an edit, a command) is judged first, as a call of that tool is
         // in this session: its surface, its PreToolUse hooks and its human gate, on every file the call touches. In
         // non-bot sessions where plain tool calls pass unless a hook or surface stops them, unclassified agent tools

@@ -401,7 +401,7 @@ fn fallbacks_are_checked_as_leaf_selections_and_capped() {
 
 #[test]
 fn a_free_form_sentence_is_not_a_model_selector_but_an_id_or_a_preset_is() {
-    for id in ["gpt-5", "claude-opus-4.5", "~router/auto", "vendor/model:free", "a@b+c_d"] {
+    for id in ["gpt-5", "claude-opus-4.5", "~router/auto", "vendor/model:free", "a@b+c_d", "gpt-6.2-sol[medium]"] {
         assert!(is_likely_raw_model_id(Some(&json!(id))), "{id}");
     }
     for text in ["", "make it faster", "-leading", "über", "x\u{3000}y"] {

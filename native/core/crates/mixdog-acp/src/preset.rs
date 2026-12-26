@@ -674,7 +674,11 @@ fn claude_preset(node: String, entry: String) -> AgentPreset {
         minimum_version: Version::new(0, 119, 2),
         quirks: Quirks {
             session_mode: Some("default".into()),
-            model_scope: ModelScope::ExceptPrefixes(vec!["fable".into(), "claude-fable".into()]),
+            // Named models only: the agent's default, or an alias such as `best`, could resolve to Fable.
+            model_scope: ModelScope::OnlyPrefixes(
+                ["opus", "sonnet", "haiku", "claude-opus", "claude-sonnet", "claude-haiku"].map(String::from).to_vec(),
+            ),
+            runs_default: false,
             ..base.quirks
         },
         ..base

@@ -1429,7 +1429,7 @@ impl Agents {
         }
         let is_default = model == DEFAULT_MODEL;
         let what = if is_default { "its agent's default model".to_owned() } else { format!("the model \"{model}\"") };
-        let runner = self.parts.presets.iter().find(|other| other.id != preset.id && runs(other));
+        let runner = self.parts.presets.iter().find(|other| other.id != preset.id && other.label == preset.label && runs(other));
         let refused = format!("{} ({}) does not run {what}.", preset.label, preset.provider);
         let text = match runner {
             Some(runner) => format!("{refused} Choose it under {} ({}).", runner.label, runner.provider),

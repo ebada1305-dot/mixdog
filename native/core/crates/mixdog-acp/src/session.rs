@@ -530,10 +530,21 @@ pub fn launch(preset: &AgentPreset, program: &Program, cwd: AbsPath) -> Launch {
         program: program.path.clone(),
         args: program.args.iter().chain(&preset.args).cloned().collect(),
         env: preset.env.iter().chain(&program.env).cloned().collect(),
-        env_remove: Vec::new(),
+        env_remove: billing_env(&preset.provider),
         cwd,
         no_child_processes: false,
     }
+}
+
+/// Claude Code runs on the signed-in subscription: a paid key or another billing route in Mixdog's environment is not
+/// handed on to it.
+fn billing_env(provider: &str) -> Vec<String> {
+    if provider != "acp-claude" {
+        return Vec::new();
+    }
+    ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"]
+        .map(String::from)
+        .to_vec()
 }
 
 /// As [`launch`], started in `home` with the agent that has none of the CLI's own tools: `home` holds the definition

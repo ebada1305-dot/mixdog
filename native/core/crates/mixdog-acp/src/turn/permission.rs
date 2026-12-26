@@ -104,6 +104,11 @@ impl Reply<'_> {
             self.note_call_started_without_card();
             return Ok(outcome(rejection(&options)));
         }
+        // Such a preset is granted one call at a time: a question that offers only a lasting approval is refused.
+        if self.session.preset.quirks.session_mode.is_some() && once.is_none() && lasting.is_some() {
+            self.note_call_started_without_card();
+            return Ok(outcome(rejection(&options)));
+        }
         if let Some(id) = request.get("toolCallId").and_then(Value::as_str) {
             // The question is the user's to answer: the call gets its card.
             self.reports.remove(id);
@@ -111,7 +116,8 @@ impl Reply<'_> {
         let Some(agent_id) = Box::pin(self.call_card(&request)).await? else { return Ok(outcome(None)) };
         let call = &self.calls[&agent_id];
         let name = call.tool.name(self.cards());
-        let key = call.tool.grant_key(self.agent());
+        // A preset that pins its permission mode remembers no approval: without a key none is offered, kept or applied.
+        let key = call.tool.grant_key(self.agent()).filter(|_| self.session.preset.quirks.session_mode.is_none());
         // Work of a kind Mixdog has a tool for (a read, an edit, a command) is judged first, as a call of that tool is
         // in this session: its surface, its PreToolUse hooks and its human gate, on every file the call touches. In
         // non-bot sessions where plain tool calls pass unless a hook or surface stops them, unclassified agent tools
@@ -162,9 +168,9 @@ impl Reply<'_> {
             return Ok(outcome(once));
         }
         let call = &self.calls[&agent_id];
-        // A preset that pins its permission mode is not offered its lasting option beside a one-call one: Claude Code's plan
-        // exit offers auto or bypass as that option, and "Always" would switch the whole session to it.
-        let always = lasting.is_some() && !(once.is_some() && self.session.preset.quirks.session_mode.is_some());
+        // A preset that pins its permission mode is never offered its lasting option: Claude Code's plan exit offers auto
+        // or bypass as that option, and "Always" would switch the whole session to it.
+        let always = lasting.is_some() && self.session.preset.quirks.session_mode.is_none();
         // The agent offers no approval for one call: the user is asked for the lasting one, and told that it is.
         let lasting_only = once.is_none() && always;
         // The card's wording is the client's: the agent and whether its call has a title are data here.

@@ -533,7 +533,7 @@ impl AcpSearchBackend for AgentWebSearch {
 /// handover (`handed: None`), so they are excluded from search-only sessions fail-closed.
 #[allow(clippy::result_large_err)]
 pub(crate) fn search_only_preset(preset: &AgentPreset) -> Result<AgentPreset, AcpSearchError> {
-    if matches!(preset.own_tools_off, Some(OwnToolsOff::AgentFile(_))) {
+    if matches!(preset.own_tools_off, Some(OwnToolsOff::AgentFile(_))) || !preset.quirks.hand_over_tools {
         return Err(AcpSearchError::unavailable(format!(
             "ACP provider \"{}\" cannot enforce search-only tool isolation without Mixdog tool handover",
             preset.provider

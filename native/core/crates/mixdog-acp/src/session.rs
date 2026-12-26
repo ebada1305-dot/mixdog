@@ -889,6 +889,10 @@ impl AgentSession {
                     (id, answer)
                 }
             };
+            // An agent may start in a mode that asks nothing: one that cannot be put in the preset's mode is not used.
+            if let Some(mode) = &quirks.session_mode {
+                connection.request("session/set_mode", json!({ "sessionId": session_id, "modeId": mode })).await?;
+            }
             Ok((session_id, answer, restarted, opened_fresh))
         };
         let opening = tokio::time::Instant::now();

@@ -123,6 +123,9 @@ pub struct Quirks {
     pub always_ask_user: bool,
     /// Sessions are handed Mixdog's tools. Off, the agent works with its own alone.
     pub hand_over_tools: bool,
+    /// The permission mode every open and reopen of a session is set to (`session/set_mode`); the open fails where the
+    /// agent refuses it. `None` leaves the agent in the mode it starts in.
+    pub session_mode: Option<String>,
 }
 
 /// Which of the models an agent lists a preset runs, by the start of a model's id.
@@ -642,15 +645,40 @@ fn antigravity_quirks() -> Quirks {
         chars_per_token_x100: None,
         always_ask_user: false,
         hand_over_tools: true,
+        session_mode: None,
     }
 }
 
-/// The ACP agent presets this build ships: Codex, and only where the launcher names its adapter. With no adapter named
-/// there is none, as in the upstream build.
+/// The ACP agent presets this build ships: Codex and Claude Code, each only where the launcher names its adapter. With
+/// no adapter named there is none, as in the upstream build.
 pub fn builtin() -> Vec<AgentPreset> {
     let set = |name: &str| std::env::var(name).ok().filter(|value| !value.trim().is_empty());
-    let node = set("MIXDOG_CODEX_ACP_NODE").unwrap_or_else(|| "node".into());
-    set("MIXDOG_CODEX_ACP_ENTRY").map(|entry| codex_preset(node, entry)).into_iter().collect()
+    let node = |name: &str| set(name).unwrap_or_else(|| "node".into());
+    let codex = set("MIXDOG_CODEX_ACP_ENTRY").map(|entry| codex_preset(node("MIXDOG_CODEX_ACP_NODE"), entry));
+    let claude = set("MIXDOG_CLAUDE_ACP_ENTRY").map(|entry| claude_preset(node("MIXDOG_CLAUDE_ACP_NODE"), entry));
+    codex.into_iter().chain(claude).collect()
+}
+
+/// Claude Code through its ACP adapter (`claude-agent-acp`), a script `node` runs. It works with its own tools under its
+/// own settings and is run as [`codex_preset`] is, but for its mode: the adapter starts in `auto`, which asks next to
+/// nothing, so every open sets `default`. It runs the Claude Code that `CLAUDE_CODE_EXECUTABLE` names, signed in as that
+/// one already is. Fable is not offered: it is billed outside the subscription.
+fn claude_preset(node: String, entry: String) -> AgentPreset {
+    let base = codex_preset(node, entry);
+    AgentPreset {
+        id: "claude".into(),
+        label: "Claude Code".into(),
+        tool_prefix: "claude".into(),
+        provider: "acp-claude".into(),
+        env: Vec::new(),
+        minimum_version: Version::new(0, 119, 2),
+        quirks: Quirks {
+            session_mode: Some("default".into()),
+            model_scope: ModelScope::ExceptPrefixes(vec!["fable".into(), "claude-fable".into()]),
+            ..base.quirks
+        },
+        ..base
+    }
 }
 
 /// Codex through its ACP adapter (`codex-acp`), a script `node` runs. It works with its own tools under its own
@@ -696,6 +724,8 @@ fn codex_preset(node: String, entry: String) -> AgentPreset {
             chars_per_token_x100: None,
             always_ask_user: true,
             hand_over_tools: false,
+            // Set on every open: an adapter that starts in a mode without read-only (its managed settings may drop it) is refused.
+            session_mode: Some("read-only".into()),
         },
         distribution: Distribution::Cli { installer: None, installed_at: Vec::new(), update_args: None },
         login: None,

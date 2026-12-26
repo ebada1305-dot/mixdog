@@ -350,7 +350,8 @@ impl AgentTurns {
     }
 }
 
-struct Held(History);
+/// The session's history, and whether its agent is given Mixdog's prompt.
+struct Held(History, bool);
 
 #[async_trait]
 impl Conversation for Held {
@@ -383,7 +384,9 @@ impl Conversation for Held {
     }
 
     fn rebuilt_prompt(&self) -> Result<Option<Option<String>>, String> {
-        self.0.rebuilt_prompt().map(|rebuilt| rebuilt.map(|system| prompt_text(system.iter().map(mixdog_agent::message::AgentMessage::text))))
+        self.0
+            .rebuilt_prompt()
+            .map(|rebuilt| rebuilt.map(|system| prompt_text(system.iter().map(mixdog_agent::message::AgentMessage::text)).filter(|_| self.1)))
     }
 
     fn live_cwd(&self) -> Option<mixdog_core_api::domain::common::AbsPath> {
@@ -582,10 +585,12 @@ impl OutsideAgents for AgentTurns {
             now_ms: self.now_ms.clone(),
             report,
         };
+        // Mixdog's prompt is written for Mixdog's tools: an agent handed none of them works under its own alone.
+        let prompted = preset.quirks.hand_over_tools;
         let begun = AgentTurn {
             thread,
             turn,
-            rules: prompt_of(&header),
+            rules: prompt_of(&header).filter(|_| prompted),
             header,
             input,
             surface: Arc::new(surface),
@@ -593,7 +598,7 @@ impl OutsideAgents for AgentTurns {
             progress: Some(progress),
             transcript,
             calls: Some(calls),
-            conversation: Arc::new(Held(history)),
+            conversation: Arc::new(Held(history, prompted)),
             attachments: Arc::new(Stored { blobs: self.blobs.clone(), interactive: self.interactive, media: self.media.clone() }),
             on_tool_result: on_tool_result.map(|told| {
                 Arc::new(move |ui_diff: Option<String>| told(&mixdog_agent::agent_tool::flow::seams::ToolResultMessage { ui_diff }))

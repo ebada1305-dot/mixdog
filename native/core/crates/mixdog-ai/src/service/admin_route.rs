@@ -254,7 +254,8 @@ pub fn is_likely_raw_model_id(value: Option<&Value>) -> bool {
     let body = model.strip_prefix('~').unwrap_or(&model);
     let mut chars = body.chars();
     let Some(first) = chars.next() else { return false };
-    first.is_ascii_alphanumeric() && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '/' | '@' | '+' | '-'))
+    // Brackets: an ACP agent lists its models as `id[effort]` (codex-acp's `gpt-6.2-sol[medium]`).
+    first.is_ascii_alphanumeric() && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '/' | '@' | '+' | '-' | '[' | ']'))
 }
 
 /// `validateRequestedModelSelector`.

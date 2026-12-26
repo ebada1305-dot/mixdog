@@ -243,13 +243,18 @@ impl<H: ExchangeHost> State<'_, H> {
         self.members.iter().all(|id| at.is_some_and(|at| self.turns[at].id == *id) || self.turns[after..].iter().any(|turn| turn.id == *id))
     }
 
+    /// Who made the open @call to `agent_id`; empty when nobody did.
+    fn caller_of(&self, agent_id: &str) -> String {
+        self.mention.as_ref().filter(|(_, target)| target == agent_id).map(|(caller, _)| caller.clone()).unwrap_or_default()
+    }
+
     /// Each of `called` answers once, in order; `None` when all did.
     async fn call_each(&mut self, called: &[String]) -> Option<ExchangeResult> {
         for (index, agent_id) in called.iter().enumerate() {
             if let Some(halt) = self.halted() {
                 return Some(halt);
             }
-            let turn = Turn { addressed: called.to_vec(), instruction: String::new(), mentioned_by: String::new(), scene: self.scene };
+            let turn = Turn { addressed: called.to_vec(), instruction: String::new(), mentioned_by: self.caller_of(agent_id), scene: self.scene };
             if let Some(cut) = self.take(agent_id, turn).await {
                 return Some(self.end(cut, None, vec![]));
             }
@@ -339,7 +344,8 @@ pub async fn run_room_exchange<H: ExchangeHost>(host: &H, params: ExchangeParams
         if state.steps >= max_steps {
             // Turns that were all passes since the last speech are no live talk cut off.
             let last_spoke = state.turns.last().is_some_and(|turn| turn.result == TurnResult::Speech);
-            return if (state.messages > 0 || !state.waiting) && !last_spoke {
+            // A call still open here was cut off by the cap too.
+            return if (state.messages > 0 || !state.waiting) && !last_spoke && state.mention.is_none() {
                 nobody(&state)
             } else {
                 state.end(Outcome::Capped, Some(CapLimit::Rounds), vec![])
@@ -375,8 +381,7 @@ pub async fn run_room_exchange<H: ExchangeHost>(host: &H, params: ExchangeParams
         let Some((next, instruction)) = state.next_speaker(decision.as_ref(), &targets, must_pick) else {
             return nobody(&state);
         };
-        let mentioned_by = state.mention.as_ref().filter(|(_, target)| *target == next).map(|(caller, _)| caller.clone()).unwrap_or_default();
-        let turn = Turn { addressed: vec![], instruction, mentioned_by, scene: state.scene };
+        let turn = Turn { addressed: vec![], instruction, mentioned_by: state.caller_of(&next), scene: state.scene };
         if let Some(cut) = state.take(&next, turn).await {
             return state.end(cut, None, vec![]);
         }
@@ -503,6 +508,26 @@ mod tests {
         assert_eq!(host.log(), ["a", "c", "b"]);
         assert_eq!(*host.callers.lock().unwrap(), ["", "", "a"]);
         assert_eq!(result.outcome, Outcome::Done);
+    }
+
+    #[tokio::test]
+    async fn a_named_member_is_told_who_called_it() {
+        let host = Script::new(&[("a", vec![Answer { mention: Some("b".into()), ..speech() }]), ("b", vec![speech()])], vec![]);
+        let mut p = params(&["a", "b"], &["a", "b"]);
+        p.only = true;
+        run_room_exchange(&host, p).await;
+        assert_eq!(*host.callers.lock().unwrap(), ["", "a"]);
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_call_at_the_rounds_cap_is_not_done() {
+        let called = Answer { mention: Some("b".into()), ..speech() };
+        let host = Script::new(&[("a", vec![called]), ("b", vec![]), ("c", vec![])], vec![speak("a"), speak("c"), speak("a")]);
+        let mut p = params(&["a", "b", "c"], &[]);
+        p.max_rounds = 1;
+        let result = run_room_exchange(&host, p).await;
+        assert_eq!(host.log(), ["a", "c", "a"]);
+        assert_eq!((result.outcome, result.limit), (Outcome::Capped, Some(CapLimit::Rounds)));
     }
 
     #[tokio::test]

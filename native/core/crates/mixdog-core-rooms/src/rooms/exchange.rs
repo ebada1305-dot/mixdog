@@ -163,7 +163,8 @@ struct State<'a, H: ExchangeHost> {
     messages: u32,
     steps: u32,
     heard: bool,
-    mention: Option<String>,
+    /// The one open @call as (caller, target); it waits until the target has a turn.
+    mention: Option<(String, String)>,
     scene: Scene,
     limited_by: Option<UsageLimit>,
 }
@@ -208,7 +209,13 @@ impl<H: ExchangeHost> State<'_, H> {
         if speech {
             self.messages += 1;
         }
-        self.mention = answer.mention.filter(|addressee| speech && addressee != agent_id && self.members.contains(addressee));
+        if self.mention.as_ref().is_some_and(|(_, target)| target == agent_id) {
+            self.mention = None;
+        }
+        // A newer call replaces the open one; a turn that calls nobody leaves it.
+        if let Some(target) = answer.mention.filter(|addressee| speech && addressee != agent_id && self.members.contains(addressee)) {
+            self.mention = Some((agent_id.to_owned(), target));
+        }
         if let Some(usage) = answer.usage {
             self.limited_by = Some(usage);
             return Some(Outcome::Limited);
@@ -265,7 +272,7 @@ impl<H: ExchangeHost> State<'_, H> {
             _ => {}
         }
         if !must_pick {
-            return self.mention.clone().map(|id| (id, String::new()));
+            return self.mention.as_ref().map(|(_, target)| (target.clone(), String::new()));
         }
         let mut order: Vec<&String> = Vec::new();
         for id in targets.iter().chain(self.members) {
@@ -344,7 +351,7 @@ pub async fn run_room_exchange<H: ExchangeHost>(host: &H, params: ExchangeParams
             must_pick,
             turns: state.turns.clone(),
             last: state.turns.last().map(|turn| turn.id.clone()).unwrap_or_default(),
-            mention: state.mention.clone(),
+            mention: state.mention.as_ref().map(|(_, target)| target.clone()),
             remaining: Remaining { messages: state.max_messages - state.messages, steps: max_steps - state.steps + 1 },
         };
         let decision = host.decide(&input).await;
@@ -368,8 +375,7 @@ pub async fn run_room_exchange<H: ExchangeHost>(host: &H, params: ExchangeParams
         let Some((next, instruction)) = state.next_speaker(decision.as_ref(), &targets, must_pick) else {
             return nobody(&state);
         };
-        let last = state.turns.last().map(|turn| turn.id.clone()).unwrap_or_default();
-        let mentioned_by = if state.mention.as_deref() == Some(next.as_str()) { last } else { String::new() };
+        let mentioned_by = state.mention.as_ref().filter(|(_, target)| *target == next).map(|(caller, _)| caller.clone()).unwrap_or_default();
         let turn = Turn { addressed: vec![], instruction, mentioned_by, scene: state.scene };
         if let Some(cut) = state.take(&next, turn).await {
             return state.end(cut, None, vec![]);
@@ -392,6 +398,7 @@ mod tests {
         answers: Mutex<Vec<(String, VecDeque<Answer>)>>,
         decisions: Mutex<VecDeque<Option<Decision>>>,
         log: Mutex<Vec<String>>,
+        callers: Mutex<Vec<String>>,
         stop_after: Option<usize>,
     }
 
@@ -401,6 +408,7 @@ mod tests {
                 answers: Mutex::new(answers.iter().map(|(id, a)| ((*id).to_owned(), a.clone().into())).collect()),
                 decisions: Mutex::new(decisions.into()),
                 log: Mutex::new(vec![]),
+                callers: Mutex::new(vec![]),
                 stop_after: None,
             }
         }
@@ -411,8 +419,9 @@ mod tests {
 
     #[async_trait]
     impl ExchangeHost for Script {
-        async fn speak(&self, agent_id: &str, _turn: &Turn) -> Answer {
+        async fn speak(&self, agent_id: &str, turn: &Turn) -> Answer {
             self.log.lock().unwrap().push(agent_id.to_owned());
+            self.callers.lock().unwrap().push(turn.mentioned_by.clone());
             let mut answers = self.answers.lock().unwrap();
             let queue = &mut answers.iter_mut().find(|(id, _)| id == agent_id).unwrap().1;
             queue.pop_front().unwrap_or(Answer::of(TurnResult::Pass))
@@ -481,6 +490,18 @@ mod tests {
         let host = Script::new(&[("a", vec![Answer { mention: Some("b".into()), ..speech() }]), ("b", vec![speech()])], vec![speak("a"), finish(), finish()]);
         let result = run_room_exchange(&host, params(&["a", "b"], &[])).await;
         assert_eq!(host.log(), ["a", "b"]);
+        assert_eq!(result.outcome, Outcome::Done);
+    }
+
+    #[tokio::test]
+    async fn a_mention_waits_through_another_members_turn() {
+        let host = Script::new(
+            &[("a", vec![Answer { mention: Some("b".into()), ..speech() }]), ("b", vec![speech()]), ("c", vec![speech()])],
+            vec![speak("a"), speak("c"), finish(), finish()],
+        );
+        let result = run_room_exchange(&host, params(&["a", "b", "c"], &[])).await;
+        assert_eq!(host.log(), ["a", "c", "b"]);
+        assert_eq!(*host.callers.lock().unwrap(), ["", "", "a"]);
         assert_eq!(result.outcome, Outcome::Done);
     }
 

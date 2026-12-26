@@ -162,7 +162,9 @@ impl Reply<'_> {
             return Ok(outcome(once));
         }
         let call = &self.calls[&agent_id];
-        let always = lasting.is_some();
+        // A preset that pins its permission mode is not offered its lasting option beside a one-call one: Claude Code's plan
+        // exit offers auto or bypass as that option, and "Always" would switch the whole session to it.
+        let always = lasting.is_some() && !(once.is_some() && self.session.preset.quirks.session_mode.is_some());
         // The agent offers no approval for one call: the user is asked for the lasting one, and told that it is.
         let lasting_only = once.is_none() && always;
         // The card's wording is the client's: the agent and whether its call has a title are data here.

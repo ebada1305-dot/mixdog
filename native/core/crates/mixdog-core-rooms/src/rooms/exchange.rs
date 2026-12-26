@@ -260,7 +260,8 @@ impl<H: ExchangeHost> State<'_, H> {
             Some(Action::Speak { agent_id, instruction }) if self.members.contains(agent_id) && agent_id != last => {
                 return Some((agent_id.clone(), instruction.clone()));
             }
-            Some(Action::Finish) if !must_pick => return None,
+            // An open @mention outweighs the supervisor's finish, so a reviewer's "please fix" reaches its member.
+            Some(Action::Finish) if !must_pick && self.mention.is_none() => return None,
             _ => {}
         }
         if !must_pick {
@@ -470,6 +471,14 @@ mod tests {
     #[tokio::test]
     async fn a_supervisor_without_an_answer_falls_back_to_the_mention() {
         let host = Script::new(&[("a", vec![Answer { mention: Some("b".into()), ..speech() }]), ("b", vec![speech()])], vec![None, None, None]);
+        let result = run_room_exchange(&host, params(&["a", "b"], &[])).await;
+        assert_eq!(host.log(), ["a", "b"]);
+        assert_eq!(result.outcome, Outcome::Done);
+    }
+
+    #[tokio::test]
+    async fn an_open_mention_outweighs_the_supervisors_finish() {
+        let host = Script::new(&[("a", vec![Answer { mention: Some("b".into()), ..speech() }]), ("b", vec![speech()])], vec![speak("a"), finish(), finish()]);
         let result = run_room_exchange(&host, params(&["a", "b"], &[])).await;
         assert_eq!(host.log(), ["a", "b"]);
         assert_eq!(result.outcome, Outcome::Done);

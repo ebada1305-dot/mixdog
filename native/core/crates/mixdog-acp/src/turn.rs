@@ -75,6 +75,7 @@ mod run_loop;
 mod stream;
 #[cfg(test)]
 mod tests;
+mod work_folder;
 
 pub(crate) use self::budget::*;
 #[cfg(test)]

@@ -1662,10 +1662,11 @@ impl Agents {
             })
         };
         let make_handed = || {
-            self.tools
-                .get()
-                .filter(|_| preset.quirks.hand_over_tools)
-                .map(|tools| crate::mcp::Handover { thread: thread.clone(), tools: tools.clone(), bridge: self.parts.mcp_bridge.clone() })
+            self.tools.get().filter(|_| preset.quirks.hand_over_tools || preset.quirks.delegation_only).map(|tools| {
+                let tools: Arc<dyn crate::mcp::SessionTools> =
+                    if preset.quirks.delegation_only { Arc::new(crate::mcp::DelegationOnly(tools.clone())) } else { tools.clone() };
+                crate::mcp::Handover { thread: thread.clone(), tools, bridge: self.parts.mcp_bridge.clone() }
+            })
         };
         let (stored, held) = stored.map(|stored| (stored.session_id, stored.prompt)).unzip();
         let held = held.flatten();

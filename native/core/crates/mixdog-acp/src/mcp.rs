@@ -183,6 +183,54 @@ pub trait SessionTools: Send + Sync {
     /// The table of the tool calls that went on in the background ([`JobBoard::of_tool_calls`]), which the sessions'
     /// `task` tool reads and whose finished calls are delivered to their sessions.
     fn tasks(&self) -> &JobBoard;
+
+    /// What a delegation-only session of `thread` is listed from: none for a session that may not delegate.
+    async fn delegation(&self, thread: &ThreadId) -> Result<Vec<ToolDefinition>, String> {
+        self.definitions(thread).await
+    }
+
+    /// Why a listed tool's call with these arguments is not run here; `None` runs it.
+    fn refusal(&self, _name: &str, _arguments: &Value) -> Option<String> {
+        None
+    }
+}
+
+/// The hand-over of an agent that keeps its own tools: Mixdog's delegation tool alone.
+pub struct DelegationOnly(pub Arc<dyn SessionTools>);
+
+/// The delegation tool's name.
+const DELEGATION_TOOL: &str = "agent";
+
+/// The delegation arguments that reach past the session: another folder, a file read by the way, another model than
+/// the workflow's, and a session named by its id (a tag or task id names one without it). The role's own settings and
+/// the session's folder are what a delegated agent gets.
+const BEYOND_SESSION: [&str; 8] = ["cwd", "file", "attachments", "model", "provider", "fast", "isolation", "sessionId"];
+
+#[async_trait]
+impl SessionTools for DelegationOnly {
+    async fn definitions(&self, thread: &ThreadId) -> Result<Vec<ToolDefinition>, String> {
+        let mut tools = self.0.delegation(thread).await?;
+        tools.retain(|tool| tool.name == DELEGATION_TOOL);
+        for tool in &mut tools {
+            if let Some(properties) = tool.input_schema.get_mut("properties").and_then(Value::as_object_mut) {
+                properties.retain(|name, _| !BEYOND_SESSION.contains(&name.as_str()));
+            }
+        }
+        Ok(tools)
+    }
+
+    fn tasks(&self) -> &JobBoard {
+        self.0.tasks()
+    }
+
+    fn refusal(&self, _name: &str, arguments: &Value) -> Option<String> {
+        // Merging a worker's copy into the folder is the user's to ask for, whatever names it (`action` or legacy `type`).
+        if mixdog_tools::orch::agent::resolve_agent_action(arguments) == Some("integrate") {
+            return Some("This session's delegation takes no `integrate`: merging a worker's copy into the folder is the user's to ask for.".to_owned());
+        }
+        let beyond = BEYOND_SESSION.iter().find(|name| arguments.get(**name).is_some_and(|value| !value.is_null()))?;
+        Some(format!("This session's delegation takes no `{beyond}`: a delegated agent works in this session's folder with its role's model."))
+    }
 }
 
 /// A call that never ran, answered with `why`.

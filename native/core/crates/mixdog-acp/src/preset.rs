@@ -123,6 +123,11 @@ pub struct Quirks {
     pub always_ask_user: bool,
     /// Sessions are handed Mixdog's tools. Off, the agent works with its own alone.
     pub hand_over_tools: bool,
+    /// The agent's reads, creations and edits of files inside the session's work folder pass without a card; see
+    /// `turn::work_folder`. Every other call is asked as [`Self::always_ask_user`] says.
+    pub work_folder_unasked: bool,
+    /// A session that may delegate is handed Mixdog's delegation tool alone, and the agent keeps its own tools.
+    pub delegation_only: bool,
     /// The permission mode every open and reopen of a session is set to (`session/set_mode`); the open fails where the
     /// agent refuses it. `None` leaves the agent in the mode it starts in.
     pub session_mode: Option<String>,
@@ -645,6 +650,8 @@ fn antigravity_quirks() -> Quirks {
         chars_per_token_x100: None,
         always_ask_user: false,
         hand_over_tools: true,
+        work_folder_unasked: false,
+        delegation_only: false,
         session_mode: None,
     }
 }
@@ -679,6 +686,8 @@ fn claude_preset(node: String, entry: String) -> AgentPreset {
                 ["opus", "sonnet", "haiku", "claude-opus", "claude-sonnet", "claude-haiku"].map(String::from).to_vec(),
             ),
             runs_default: false,
+            work_folder_unasked: true,
+            delegation_only: true,
             ..base.quirks
         },
         ..base
@@ -728,6 +737,8 @@ fn codex_preset(node: String, entry: String) -> AgentPreset {
             chars_per_token_x100: None,
             always_ask_user: true,
             hand_over_tools: false,
+            work_folder_unasked: false,
+            delegation_only: false,
             // Set on every open: an adapter that starts in a mode without read-only (its managed settings may drop it) is refused.
             session_mode: Some("read-only".into()),
         },
@@ -1004,5 +1015,20 @@ mod tests {
         assert_eq!(official.quirks.quota_notice(&format!("{base} Something else.")), None);
         assert_eq!(official.quirks.quota_notice(&format!("Quote:\n\n{base}")), None);
         assert_eq!(cli.quirks.quota_notice(&with_delay), None);
+    }
+}
+
+#[cfg(test)]
+mod delegation_quirk_tests {
+    use super::*;
+
+    #[test]
+    fn claude_alone_delegates_and_leaves_its_work_folder_unasked() {
+        let claude = claude_preset("node".into(), "entry".into());
+        assert!(claude.quirks.work_folder_unasked && claude.quirks.delegation_only);
+        assert!(claude.quirks.always_ask_user && !claude.quirks.hand_over_tools);
+        for other in [codex_preset("node".into(), "entry".into()).quirks, antigravity_quirks()] {
+            assert!(!other.work_folder_unasked && !other.delegation_only);
+        }
     }
 }

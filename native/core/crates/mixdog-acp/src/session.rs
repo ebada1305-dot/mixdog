@@ -369,7 +369,7 @@ pub struct AgentSession {
     unsent: Mutex<Option<String>>,
     /// Set once the agent connected to the session's tool server; `None` for a session that was handed none. The agent
     /// connects while it opens the session, and again after it when its first attempt took too long.
-    connected: Option<Arc<AtomicBool>>,
+    pub(crate) connected: Option<Arc<AtomicBool>>,
     /// Digest of the most recent `tools/list` served to the agent (or the initial surface digest at session open).
     tools_digest: Option<Arc<Mutex<Option<String>>>>,
     /// Tools excluded by `Rule::Gemini` schema repair on the most recent `tools/list`.
@@ -1317,9 +1317,10 @@ impl AgentSession {
         lock(&self.unsent).take()
     }
 
-    /// Whether the agent actually connected to this session's Mixdog MCP tool server.
+    /// Whether the agent actually connected to this session's Mixdog MCP tool server, as one handed Mixdog's tools: a
+    /// delegation-only agent is listed none of them.
     pub(crate) fn tools_connected(&self) -> bool {
-        self.handed.is_some() && self.connected.as_ref().is_some_and(|connected| connected.load(Ordering::SeqCst))
+        !self.preset.quirks.delegation_only && self.handed.is_some() && self.connected.as_ref().is_some_and(|connected| connected.load(Ordering::SeqCst))
     }
 
     /// The agent has not connected to the session's tool server it was handed, and says nothing of one it could not

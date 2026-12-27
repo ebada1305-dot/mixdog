@@ -2167,6 +2167,7 @@ mod cli_install_and_sign_in;
 mod context_window;
 mod handed_tools;
 mod image;
+mod live_antigravity;
 mod mid_turn_compaction;
 mod official_install_and_sign_in;
 mod per_session_server;

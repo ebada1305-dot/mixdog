@@ -48,4 +48,9 @@ jobs:
           targets: x86_64-pc-windows-msvc
       - name: Test the changed crates
         shell: bash
-        run: cargo test --locked --manifest-path native/core/Cargo.toml -p mixdog-acp -p mixdog-core-rooms -p mixdog-daemon-domain-hosts -p mixdog-core-session --no-fail-fast --target x86_64-pc-windows-msvc
+        run: cargo test --locked --manifest-path native/core/Cargo.toml -p mixdog-acp -p mixdog-core-rooms -p mixdog-daemon-domain-hosts --no-fail-fast --target x86_64-pc-windows-msvc
+      # Only the approval tests: others of this crate need a process each (they install one-time hooks) and a git identity.
+      - name: Test the approvals
+        if: always()
+        shell: bash
+        run: cargo test --locked --manifest-path native/core/Cargo.toml -p mixdog-core-session --lib approval --no-fail-fast --target x86_64-pc-windows-msvc

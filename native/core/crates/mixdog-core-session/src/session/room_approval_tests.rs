@@ -746,7 +746,11 @@ async fn a_notification_answered_in_the_chat_reaches_the_sub_agent_that_asked() 
         let lead = start_thread(&directory).await;
         let other = start_with_session(&directory, json!({})).await;
         let parent = lead.id.as_str();
-        let worker = start_with_session(&directory, json!({ "owner": "agent", "agent": "worker", "parentSessionId": parent, "ownerSessionId": parent })).await;
+        // Made as the core makes a sub-agent: `thread/start` takes no parent from a client.
+        let id = mixdog_core_api::ids::ThreadId::from("sess_notified_worker");
+        let header = json!({ "owner": "agent", "agent": "worker", "parentSessionId": parent, "ownerSessionId": parent });
+        directory.create_with_id(id.clone(), header.as_object().cloned().expect("a header"), json!({})).await.expect("created");
+        let worker = directory.handle(&id).expect("loaded");
         turn(&worker, "work", "op-1").await;
         let asked = eventually_on!(&[&worker.cell.stepped], || cards(&rig).0.first().cloned()).await;
         let answer = async |thread: &str, op: &str| {

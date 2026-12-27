@@ -83,7 +83,7 @@ pub fn shared_quotas(presets: &[AgentPreset]) -> std::collections::BTreeMap<Stri
 }
 
 /// The sessions' tool surfaces, and the table of their tool calls that went on in the background.
-pub struct AgentSessionTools(pub HandedTools, pub JobBoard);
+pub struct AgentSessionTools(pub HandedTools, pub JobBoard, pub Arc<mixdog_core_agents::agents::AgentDefinitions>);
 
 #[async_trait]
 impl SessionTools for AgentSessionTools {
@@ -93,6 +93,10 @@ impl SessionTools for AgentSessionTools {
 
     fn tasks(&self) -> &JobBoard {
         &self.1
+    }
+
+    async fn delegation(&self, thread: &ThreadId) -> Result<Vec<ToolDefinition>, String> {
+        self.0.delegation_definitions(thread, &self.2).await
     }
 }
 

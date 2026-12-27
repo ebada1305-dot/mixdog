@@ -4794,7 +4794,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     late_dispatcher.bind(pipeline_dispatcher.clone()).map_err(|_| ComposeError::AlreadyBound("tool dispatcher"))?;
     // An ACP agent is listed its session's tool surface; a call of one runs in the turn that made it (the `acpAgents` feature, phase 2).
     let handed_tools =
-        Arc::new(crate::acp_tools::AgentSessionTools(mixdog_core::run_host::assemble::handed_tools::HandedTools::new(acp_next), call_board.clone()));
+        Arc::new(crate::acp_tools::AgentSessionTools(mixdog_core::run_host::assemble::handed_tools::HandedTools::new(acp_next), call_board.clone(), agents.clone()));
     #[cfg(test)]
     let kept_handed_tools = handed_tools.clone();
     acp_agents.bind_tools(handed_tools);

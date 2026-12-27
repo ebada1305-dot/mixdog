@@ -4448,3 +4448,212 @@ async fn in_flight_plan_write_does_not_skip_armed_compaction() {
         reply.mid_turn_compact
     );
 }
+
+/// A folder of the test's own to work in, with a file already in it.
+fn work_folder(name: &str) -> std::path::PathBuf {
+    let work = std::env::temp_dir().join(format!("mixdog-unasked-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).expect("work folder");
+    std::fs::write(work.join("old.md"), "old").expect("a file");
+    work
+}
+
+fn definition(name: &str, input_schema: Value) -> mixdog_core_api::domain::provider::ToolDefinition {
+    mixdog_core_api::domain::provider::ToolDefinition { name: name.into(), description: name.into(), input_schema, defer_loading: false, freeform: None }
+}
+
+/// A session's side of the hand-over that offers the delegation tool beside a shell.
+struct OffersAgent(mixdog_agent::agent_tool::board::JobBoard);
+
+#[async_trait::async_trait]
+impl crate::mcp::SessionTools for OffersAgent {
+    async fn definitions(&self, _: &mixdog_protocol::ThreadId) -> Result<Vec<mixdog_core_api::domain::provider::ToolDefinition>, String> {
+        let agent = json!({ "type": "object", "additionalProperties": false, "required": ["action"], "properties": {
+            "action": { "type": "string" }, "agent": { "type": "string" }, "prompt": { "type": "string" },
+            "cwd": { "type": "string" }, "file": { "type": "string" }, "attachments": { "type": "array" },
+            "model": { "type": "string" }, "provider": { "type": "string" }, "fast": { "type": "boolean" }, "isolation": { "type": "string" }
+        } });
+        Ok(vec![definition("shell", json!({ "type": "object" })), definition("agent", agent)])
+    }
+
+    fn tasks(&self) -> &mixdog_agent::agent_tool::board::JobBoard {
+        &self.0
+    }
+}
+
+fn delegation_only() -> Arc<dyn crate::mcp::SessionTools> {
+    let board = mixdog_agent::agent_tool::board::JobBoard::of_tool_calls(Arc::new(ZeroClock), None);
+    Arc::new(crate::mcp::DelegationOnly(Arc::new(OffersAgent(board))))
+}
+
+/// Answers a permission request for `tool_call` on a session with the Claude preset's ways, working in `work`: what
+/// it answers, and how many cards it put up.
+async fn claude_asks(work: &std::path::Path, tool_call: Value, unasked: bool) -> (Value, usize) {
+    let options = json!([
+        { "optionId": "always", "name": "Always", "kind": "allow_always" },
+        { "optionId": "once", "name": "Allow", "kind": "allow_once" },
+        { "optionId": "no", "name": "Reject", "kind": "reject_once" }
+    ]);
+    claude_asks_with(work, tool_call, unasked, options).await
+}
+
+/// [`claude_asks`] with the answers the agent offers.
+async fn claude_asks_with(work: &std::path::Path, tool_call: Value, unasked: bool, options: Value) -> (Value, usize) {
+    let (mut session, _written, _events, _incoming) = interactive_session().await;
+    {
+        let session = Arc::get_mut(&mut session).expect("the test's own session");
+        session.preset.quirks.session_mode = Some("default".into());
+        session.preset.quirks.always_ask_user = true;
+        session.preset.quirks.work_folder_unasked = unasked;
+        session.preset.quirks.delegation_only = true;
+        session.cwd = mixdog_core_api::domain::common::AbsPath::new(work.to_path_buf()).expect("abs work folder");
+        session.handed = Some(crate::mcp::Handover { thread: mixdog_protocol::ThreadId::from("t-lead"), tools: delegation_only(), bridge: None });
+    }
+    let cards = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = cards.clone();
+    let surface: Arc<dyn TurnSurface> = Arc::new(TestApproveSurface::new(move || {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        ApprovalResolution::Unavailable { at: 0 }
+    }));
+    let mut ctx = test_context(CancellationToken::new());
+    ctx.calls = Some(Arc::new(mixdog_agent::handed::HandedCalls::new(handed_parts("unasked"))));
+    let (launched, _rows) = tokio::sync::mpsc::unbounded_channel();
+    let mut reply = Reply::new(&session, surface, &ctx, launched);
+    let params = json!({ "toolCall": tool_call, "options": options });
+    let answer = reply.permission(&params).await.expect("answered");
+    (answer["outcome"]["optionId"].clone(), cards.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+fn file_call(kind: &str, file: &std::path::Path) -> Value {
+    let file = file.to_string_lossy();
+    json!({ "toolCallId": "c1", "title": "a file", "kind": kind, "status": "pending",
+        "rawInput": { "file_path": file }, "locations": [{ "path": file }] })
+}
+
+#[tokio::test]
+async fn reading_creating_and_editing_in_the_work_folder_is_not_asked_about() {
+    let work = work_folder("inside");
+    for (kind, file) in [("edit", "new.md"), ("edit", "old.md"), ("read", "old.md")] {
+        assert_eq!(claude_asks(&work, file_call(kind, &work.join(file)), true).await, (json!("once"), 0), "{kind} {file}");
+    }
+}
+
+#[tokio::test]
+async fn everything_else_keeps_its_card() {
+    let work = work_folder("asked");
+    let outside = work.parent().expect("temp").join("mixdog-unasked-outside.md");
+    let mut account = file_call("edit", &work.join("old.md"));
+    account["_meta"] = json!({ "claudeCode": { "toolName": "mcp__drive__update", "mcpServer": { "name": "drive" } } });
+    let command = json!({ "toolCallId": "c1", "title": "Run command", "kind": "execute", "status": "pending", "rawInput": { "command": "echo hi" } });
+    let nameless = json!({ "toolCallId": "c1", "title": "Edit", "kind": "edit", "status": "pending" });
+    for (why, call) in [
+        ("a command", command),
+        ("a delete", file_call("delete", &work.join("old.md"))),
+        ("a move", file_call("move", &work.join("old.md"))),
+        ("an account tool", account),
+        ("a file outside", file_call("edit", &outside)),
+        ("a role file", file_call("edit", &work.join("CLAUDE.md"))),
+        ("a permission file", file_call("edit", &work.join(".claude").join("settings.json"))),
+        ("a call naming no file", nameless),
+    ] {
+        assert_eq!(claude_asks(&work, call, true).await.1, 1, "{why}");
+    }
+    // An agent whose preset leaves every call to the user, as Codex does.
+    assert_eq!(claude_asks(&work, file_call("edit", &work.join("old.md")), false).await.1, 1, "a preset without the exception");
+}
+
+fn mixdog_call(server: &str) -> Value {
+    let name = format!("mcp__{server}__agent");
+    json!({ "toolCallId": "m1", "title": name, "kind": "other", "status": "pending", "rawInput": { "action": "list" },
+        "_meta": { "claudeCode": { "toolName": name, "mcpServer": { "name": server, "source": "dynamic" } } } })
+}
+
+#[tokio::test]
+async fn claudes_call_of_the_delegation_tool_is_answered_for_this_once_without_a_card() {
+    let work = work_folder("delegate");
+    assert_eq!(claude_asks(&work, mixdog_call("mixdog"), true).await, (json!("once"), 0));
+    assert_eq!(claude_asks(&work, mixdog_call("elsewhere"), true).await.1, 1, "another server's tool of the same name");
+}
+
+#[tokio::test]
+async fn a_delegation_offered_only_for_good_is_refused_rather_than_written_into_the_agents_settings() {
+    let work = work_folder("lasting");
+    let lasting = json!([{ "optionId": "always", "name": "Always", "kind": "allow_always" }, { "optionId": "no", "name": "Reject", "kind": "reject_once" }]);
+    assert_eq!(claude_asks_with(&work, mixdog_call("mixdog"), true, lasting).await, (json!("no"), 0));
+}
+
+#[tokio::test]
+async fn a_delegation_only_session_is_listed_the_delegation_tool_alone_without_its_reach_past_the_folder() {
+    let tools = delegation_only();
+    let listed = tools.definitions(&mixdog_protocol::ThreadId::from("t-lead")).await.expect("listed");
+    assert_eq!(listed.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(), ["agent"]);
+    let properties = listed[0].input_schema["properties"].as_object().expect("properties");
+    assert_eq!(properties.keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>(), ["action", "agent", "prompt"].into());
+    assert_eq!(tools.refusal("agent", &json!({ "action": "spawn", "agent": "worker", "prompt": "p" })), None);
+    for (argument, value) in [("cwd", json!("C:\\")), ("file", json!("secret.txt")), ("attachments", json!(["a"])), ("model", json!("m")),
+        ("provider", json!("p")), ("fast", json!(true)), ("isolation", json!("worktree")), ("sessionId", json!("sess_other"))]
+    {
+        let mut arguments = json!({ "action": "spawn", "agent": "worker", "prompt": "p" });
+        arguments[argument] = value;
+        assert!(tools.refusal("agent", &arguments).is_some(), "{argument}");
+    }
+    for arguments in [json!({ "action": "integrate", "tag": "w" }), json!({ "type": "integrate", "tag": "w" })] {
+        assert!(tools.refusal("agent", &arguments).is_some(), "{arguments}");
+    }
+    assert_eq!(tools.refusal("agent", &json!({ "action": "status" })), None);
+}
+
+#[tokio::test]
+async fn a_connector_call_whose_input_names_the_delegation_tool_keeps_its_card() {
+    let work = work_folder("spoof");
+    let mut call = mixdog_call("elsewhere");
+    call["rawInput"] = json!({ "ServerName": "mixdog", "ToolName": "agent" });
+    assert_eq!(claude_asks(&work, call, true).await.1, 1, "another server's call, its input naming the delegation tool");
+}
+
+#[tokio::test]
+async fn a_handed_delegation_that_reaches_past_the_folder_is_refused() {
+    let (mut session, _written, _events, _incoming) = interactive_session().await;
+    Arc::get_mut(&mut session).expect("the test's own session").handed =
+        Some(crate::mcp::Handover { thread: mixdog_protocol::ThreadId::from("t-lead"), tools: delegation_only(), bridge: None });
+    let ctx = test_context(CancellationToken::new());
+    let surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, None));
+    let (launched, _rows) = tokio::sync::mpsc::unbounded_channel();
+    let mut reply = Reply::new(&session, surface, &ctx, launched);
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    let arguments = json!({ "action": "spawn", "agent": "worker", "prompt": "p", "cwd": "C:\\" });
+    reply.handed(ToolAsk { name: "agent".into(), arguments, received: tokio::time::Instant::now(), answer }).await.expect("answered");
+    let text = answered.await.expect("an answer").to_string();
+    assert!(text.contains("cwd"), "{text}");
+}
+
+/// Claude Code's report of a tool call names the tool and not the server, unlike its permission request.
+#[tokio::test]
+async fn claudes_report_of_a_delegation_is_known_for_the_mixdog_call_it_is() {
+    let (mut session, _written, _events, _incoming) = interactive_session().await;
+    Arc::get_mut(&mut session).expect("the test's own session").handed =
+        Some(crate::mcp::Handover { thread: mixdog_protocol::ThreadId::from("t-lead"), tools: delegation_only(), bridge: None });
+    let ctx = test_context(CancellationToken::new());
+    let surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, None));
+    let (launched, _rows) = tokio::sync::mpsc::unbounded_channel();
+    let mut reply = Reply::new(&session, surface, &ctx, launched);
+    let report = |name: &str| json!({ "sessionUpdate": "tool_call", "toolCallId": "m1", "title": name, "kind": "other", "_meta": { "claudeCode": { "toolName": name } } });
+    assert!(reply.is_mixdog_call(&report("mcp__mixdog__agent")).await);
+    for other in ["mcp__mixdog__shell", "mcp__elsewhere__agent", "agent", "Read"] {
+        assert!(!reply.is_mixdog_call(&report(other)).await, "{other}");
+    }
+}
+
+/// Claude is handed no tool to read a compacted conversation back with: connected or not, it is not taken for able to.
+#[tokio::test]
+async fn a_delegation_only_session_is_not_taken_for_one_connected_to_mixdogs_tools() {
+    let (mut session, _written, _events, _incoming) = interactive_session().await;
+    {
+        let session = Arc::get_mut(&mut session).expect("the test's own session");
+        session.handed = Some(crate::mcp::Handover { thread: mixdog_protocol::ThreadId::from("t-lead"), tools: delegation_only(), bridge: None });
+        session.connected = Some(Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    }
+    assert!(session.tools_connected());
+    Arc::get_mut(&mut session).expect("the test's own session").preset.quirks.delegation_only = true;
+    assert!(!session.tools_connected());
+}

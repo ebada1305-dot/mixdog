@@ -16,7 +16,18 @@ impl Reply<'_> {
                 .and_then(Value::as_str)
                 .map(|server| (server == crate::mcp::SERVER_NAME).then(|| call.pointer(tool).and_then(Value::as_str).unwrap_or_default().to_owned()))
         };
-        let named = server_and_tool("/_meta/mcp/server", "/_meta/mcp/tool").or_else(|| server_and_tool("/rawInput/ServerName", "/rawInput/ToolName"));
+        // Claude Code names a tool `mcp__<server>__<tool>`: its permission request names the server beside it, its
+        // report of the call does not.
+        let claude_prefix = format!("mcp__{}__", crate::mcp::SERVER_NAME);
+        let claude_tool = call.pointer("/_meta/claudeCode/toolName").and_then(Value::as_str).and_then(|tool| tool.strip_prefix(&claude_prefix));
+        // The raw input is the model's own words: a delegating session takes the server's name from `_meta` alone.
+        let raw_input_names = !self.session.preset.quirks.delegation_only;
+        let named = server_and_tool("/_meta/mcp/server", "/_meta/mcp/tool")
+            .or_else(|| if raw_input_names { server_and_tool("/rawInput/ServerName", "/rawInput/ToolName") } else { None })
+            .or_else(|| match call.pointer("/_meta/claudeCode/mcpServer/name").and_then(Value::as_str) {
+                Some(server) => Some((server == crate::mcp::SERVER_NAME).then(|| claude_tool.unwrap_or_default().to_owned())),
+                None => claude_tool.map(|tool| Some(tool.to_owned())),
+            });
         let name = call.get("name").and_then(Value::as_str);
         let format = self.session.preset.quirks.mcp_tool_name.as_deref();
         let mcp_prefix = format!("mcp_{}_", crate::mcp::SERVER_NAME);
@@ -164,6 +175,10 @@ impl Reply<'_> {
                 ask.refuse(&message);
                 return Ok(());
             }
+        }
+        if let Some(why) = handed.tools.refusal(&ask.name, &ask.arguments) {
+            ask.refuse(&why);
+            return Ok(());
         }
         let due = Due::of(self.session.preset.quirks.mcp_call_deadline, ask.received);
         let running = |task: &str| handed.tools.tasks().get(task, &Scope::default()).is_some_and(|row| !row.is_terminal());

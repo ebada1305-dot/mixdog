@@ -96,7 +96,9 @@ impl Reply<'_> {
             if let Some(id) = request.get("toolCallId").and_then(Value::as_str) {
                 self.reports.insert(id.to_owned());
             }
-            return Ok(outcome(lasting.or(once)));
+            // An agent with its own settings would write the lasting yes into them: it is answered one call at a time.
+            let yes = if self.session.preset.quirks.delegation_only { once.or_else(|| rejection(&options)) } else { lasting.or(once) };
+            return Ok(outcome(yes));
         }
         if let Some(handed) = self.session.handed.clone()
             && self.active_pending_user_input_task(&handed).is_some()
@@ -117,6 +119,11 @@ impl Reply<'_> {
         let call = &self.calls[&agent_id];
         let name = call.tool.name(self.cards());
         let key = call.tool.grant_key(self.agent());
+        // Whether an allowed call may be answered without the card: not for an agent whose preset leaves each one to
+        // the user, but for the work folder's files where the preset says so.
+        let quirks = &self.session.preset.quirks;
+        let unasked = !quirks.always_ask_user
+            || (quirks.work_folder_unasked && super::work_folder::is_work_folder_call(&request, &call.tool, self.session.cwd.as_path()));
         // Work of a kind Mixdog has a tool for (a read, an edit, a command) is judged first, as a call of that tool is
         // in this session: its surface, its PreToolUse hooks and its human gate, on every file the call touches. In
         // non-bot sessions where plain tool calls pass unless a hook or surface stops them, unclassified agent tools
@@ -136,9 +143,8 @@ impl Reply<'_> {
             };
             match judged {
                 Judged::Allowed => {
-                    // Only auto-approve one-call options; lasting-only requests still ask on the card, as does every
-                    // request of an agent whose preset leaves each one to the user.
-                    if let Some(allow) = once.clone().filter(|_| !self.session.preset.quirks.always_ask_user) {
+                    // Only auto-approve one-call options; lasting-only requests still ask on the card.
+                    if let Some(allow) = once.clone().filter(|_| unasked) {
                         self.mark(CallMark::ToolCall).await;
                         return Ok(outcome(Some(allow)));
                     }

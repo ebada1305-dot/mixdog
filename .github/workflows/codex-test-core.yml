@@ -1,4 +1,5 @@
 # This fork's addition: builds the Windows core (mixdogd.exe) with the Codex preset, as an artifact only.
+# Builds the Codex and Claude Code presets, with the delegation tool for a Claude Code lead.
 # Nothing is released or deployed. The build step mirrors the Windows leg of mixdogd-build.yml.
 name: codex-test-core
 

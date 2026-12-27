@@ -536,15 +536,15 @@ pub fn launch(preset: &AgentPreset, program: &Program, cwd: AbsPath) -> Launch {
     }
 }
 
-/// Claude Code runs on the signed-in subscription: a paid key or another billing route in Mixdog's environment is not
-/// handed on to it.
+/// Claude Code runs on the signed-in subscription and Antigravity on the signed-in free quota: a paid key or another
+/// billing route in Mixdog's environment is not handed on to them.
 fn billing_env(provider: &str) -> Vec<String> {
-    if provider != "acp-claude" {
-        return Vec::new();
-    }
-    ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"]
-        .map(String::from)
-        .to_vec()
+    let names: &[&str] = match provider {
+        "acp-claude" => &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"],
+        "acp-gemini" => &["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS"],
+        _ => &[],
+    };
+    names.iter().map(|name| (*name).to_owned()).collect()
 }
 
 /// As [`launch`], started in `home` with the agent that has none of the CLI's own tools: `home` holds the definition
@@ -710,14 +710,18 @@ impl AgentSession {
         let started = start_tools(open.handed.as_ref()).await;
         // The CLI's own tools are off only where the agent is handed the session's: it starts so when the server is
         // there, and starts again with its own tools when it turns out it cannot be given the server's entry.
+        // A definition that keeps some of them is every session's, and without it the CLI is not started at all.
         let bare = match (&started, &open.preset.own_tools_off, &open.handed) {
+            (_, Some(OwnToolsOff::AgentFile(off)), _) if !off.keeps.is_empty() => {
+                Some((own_tools_off_home(files.as_ref(), open.definitions, open.preset.id.as_str(), off, &[]).await?, off))
+            }
             (Some(_), Some(OwnToolsOff::AgentFile(off)), Some(handed)) => {
                 let tools = handed.listed().await.map_err(|error| Fault::Start(format!("the session's tools were not listed: {error}")))?;
                 Some((own_tools_off_home(files.as_ref(), open.definitions, open.preset.id.as_str(), off, &tools).await?, off))
             }
             _ => None,
         };
-        let was_bare = bare.is_some();
+        let was_bare = bare.as_ref().is_some_and(|(_, off)| off.keeps.is_empty());
         let launched = launch_without_own_tools(open.preset, open.program, open.cwd.clone(), bare);
         let temp = open.temp.clone().map(|folder| Temp { folder, files: files.clone() });
         let (mut connection, mut incoming) = Connection::start_in(processes.clone(), launched, temp).await?;
@@ -838,6 +842,9 @@ impl AgentSession {
             }
             if let Some(settings) = &settings {
                 merge(&mut meta, settings.clone());
+            }
+            if let Some(own) = &quirks.session_options {
+                merge(&mut meta, own.clone());
             }
             if !meta.is_null() {
                 params["_meta"] = meta;
@@ -2061,6 +2068,96 @@ mod tests {
             self.0.notified().await;
             None
         }
+    }
+
+    /// Records the program it is asked to start, and starts none.
+    struct RefusedSpawns(Arc<Mutex<Vec<mixdog_core_api::domain::process::SpawnRequest>>>);
+
+    #[async_trait]
+    impl ProcessManager for RefusedSpawns {
+        async fn spawn(
+            &self,
+            request: mixdog_core_api::domain::process::SpawnRequest,
+        ) -> Result<mixdog_core_api::domain::process::SpawnedProcess, mixdog_core_api::domain::process::ProcessError> {
+            self.0.lock().unwrap().push(request);
+            Err(mixdog_core_api::domain::process::ProcessError::UnknownHandle)
+        }
+        fn subscribe(
+            &self,
+            _handle: &mixdog_protocol::ProcessHandle,
+            _from_seq: Option<u64>,
+        ) -> Result<
+            Box<dyn mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent>>,
+            mixdog_core_api::domain::process::ProcessError,
+        > {
+            Ok(Box::new(OpenEvents(tokio::sync::Notify::new())))
+        }
+        fn subscribe_holding(
+            &self,
+            handle: &mixdog_protocol::ProcessHandle,
+            from_seq: Option<u64>,
+        ) -> Result<
+            Box<dyn mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent>>,
+            mixdog_core_api::domain::process::ProcessError,
+        > {
+            self.subscribe(handle, from_seq)
+        }
+        async fn write_stdin(&self, _handle: &mixdog_protocol::ProcessHandle, _bytes: Vec<u8>) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+            Ok(())
+        }
+        fn close_stdin(&self, _handle: &mixdog_protocol::ProcessHandle) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+            Ok(())
+        }
+        fn resize_pty(
+            &self,
+            _handle: &mixdog_protocol::ProcessHandle,
+            _size: mixdog_core_api::domain::process::PtySize,
+        ) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+            Ok(())
+        }
+        fn kill(&self, _handle: &mixdog_protocol::ProcessHandle) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+            Ok(())
+        }
+        fn list(&self) -> Vec<mixdog_core_api::domain::process::ProcessInfo> {
+            Vec::new()
+        }
+    }
+
+    /// What an open of the web researcher, handed no tools, starts and writes, where the definition can be written or not.
+    async fn researcher_open(writable: bool) -> (Vec<mixdog_core_api::domain::process::SpawnRequest>, Vec<(AbsPath, String)>) {
+        let preset = crate::preset::gemini_preset("agy".into());
+        let (spawns, files) = (Arc::default(), Arc::new(Writes(Mutex::default(), writable)));
+        let (program, definitions) = (Program::at("agy"), definitions());
+        let open = Open {
+            preset: &preset,
+            program: &program,
+            cwd: here(),
+            definitions: &definitions,
+            stored: None,
+            rules: None,
+            held: None,
+            grants: Arc::default(),
+            handed: None,
+            temp: None,
+        };
+        let opened = AgentSession::open(Arc::new(RefusedSpawns(Arc::clone(&spawns))), files.clone(), open, Arc::new(|| {}), Box::new(|| {})).await;
+        assert!(opened.is_err(), "no program was started");
+        let spawned = std::mem::take(&mut *spawns.lock().unwrap());
+        (spawned, files.0.lock().unwrap().clone())
+    }
+
+    #[tokio::test]
+    async fn a_preset_that_keeps_some_tools_never_starts_with_the_rest() {
+        let (spawned, written) = researcher_open(true).await;
+        assert_eq!(spawned.len(), 1);
+        let started = format!("{:?}", spawned[0].command);
+        assert!(started.contains("mixdog-research"), "{started}");
+        assert_ne!(spawned[0].cwd, here(), "it starts in the definition's folder");
+        assert!(format!("{:?}", spawned[0].env).contains("GEMINI_API_KEY"), "a paid key is taken out of its environment");
+        assert_eq!(written[0].0.as_path(), spawned[0].cwd.as_path().join(".agents/agents/mixdog-research/agent.md"));
+        assert!(written[0].1.contains("  - search_web\nmcpServers: []\n"), "{}", written[0].1);
+        let (spawned, _) = researcher_open(false).await;
+        assert!(spawned.is_empty(), "without its definition it is not started");
     }
 
     struct StalledProcesses {

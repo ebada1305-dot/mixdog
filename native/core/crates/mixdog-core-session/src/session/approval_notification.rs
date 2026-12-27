@@ -8,6 +8,8 @@
 //! a connector widening, an always-only permission, a sign-in, a takeover, a secret, a question) is not taken and answers
 //! `open`. The answer goes through the thread's one decision path, stamped with the answering connection's device.
 
+use std::sync::Arc;
+
 use mixdog_ai::service::admin_route::truthy;
 use mixdog_app_protocol::v2::approval::ApprovalNotificationAction;
 use mixdog_app_protocol::v2::approval::ApprovalNotificationOutcome;
@@ -21,6 +23,7 @@ use mixdog_core_api::call::Caller;
 use mixdog_core_api::call::CoreRequest;
 use mixdog_core_api::ids::ConnectionId;
 use mixdog_core_api::ids::ServerRequestId;
+use mixdog_core_api::ids::ThreadId;
 use mixdog_core_api::thread::Decision;
 use mixdog_js::js_trim;
 use serde_json::Map;
@@ -32,6 +35,7 @@ use mixdog_core_api::domain::approval::ApprovalRequest;
 use mixdog_protocol::Origin;
 
 use super::SessionDirectory;
+use super::SessionHandle;
 use super::room_approval::tool_approval;
 
 /// `requiredString(id, 'approval id', 1_024)`.
@@ -157,15 +161,34 @@ fn answer_request<P: serde::de::DeserializeOwned>(req: &CoreRequest, approval_id
 }
 
 impl SessionDirectory {
+    /// The approval a phone names by the id its card shows (`room_approval::card_id`), and the session that waits on it: `thread`
+    /// itself, or a sub-agent whose cards are answered in `thread`.
+    async fn notified_approval(&self, thread: &ThreadId, id: &str) -> Option<(Arc<SessionHandle>, Arc<ApprovalRequest>)> {
+        let shown_by = |session: &ThreadId| {
+            let handle = self.handle(session)?;
+            let shown = handle.cell.shown_approval.load_full().filter(|request| super::room_approval::card_id(&request.id.0.to_string()) == id)?;
+            Some((handle, shown))
+        };
+        if let Some(own) = shown_by(thread) {
+            return Some(own);
+        }
+        for session in self.loaded_ids() {
+            if let Some((handle, shown)) = shown_by(&session)
+                && super::room_approval::is_delegated(&shown.ask)
+                && super::delegation::approval_surface(session.as_str(), self, &*handle.deps.agent_names)
+                    .await
+                    .is_some_and(|surface| surface.session_id == thread.as_str())
+            {
+                return Some((handle, shown));
+            }
+        }
+        None
+    }
+
     /// `thread/approval/answerNotification`. A thread that is not loaded shows no approval: Allow is `open`, Deny `settled`.
     pub(super) async fn answer_approval_notification(&self, req: &CoreRequest) -> Result<Reply, CoreError> {
         let (params, id, connection) = answer_request(req, |params: &ThreadApprovalAnswerNotificationParams| params.approval_id.as_str())?;
-        let handle = self.handle(&params.thread_id);
-        // The phone names the approval by the id its card shows (`room_approval::card_id`).
-        let shown = handle
-            .as_ref()
-            .and_then(|handle| handle.cell.shown_approval.load_full())
-            .filter(|request| super::room_approval::card_id(&request.id.0.to_string()) == id);
+        let (handle, shown) = self.notified_approval(&params.thread_id, &id).await.unzip();
         if req.ctx.origin == Origin::Relay && shown.as_ref().is_some_and(|request| request.ask.kind == ApprovalKind::Browser) {
             return reply(ApprovalNotificationOutcome::Open);
         }

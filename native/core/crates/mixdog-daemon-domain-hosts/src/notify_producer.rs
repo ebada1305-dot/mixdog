@@ -27,6 +27,7 @@ const SHOW: Method = Method("host/notification/show");
 const TURN_FAILED_PUSH_TEXT: &str = "The turn stopped with an error.";
 /// The body of a question's push.
 const QUESTION_PUSH_TEXT: &str = "에이전트가 질문했습니다";
+const APPROVAL_PUSH_TEXT: &str = "승인을 기다리고 있습니다";
 const DEFAULT_TITLE: &str = "Mixdog";
 
 /// Browser cards have a separate session-mark feed and must never enter actionable push production.
@@ -514,7 +515,7 @@ impl Delivery {
 }
 
 /// One wait to tell: the approval of `origin`'s state. This PC's toast names the chat `target` it is answered in, and is
-/// told once per approval (`announce`); a paired phone is told once per session that shows the approval, under that session.
+/// told once per approval (`announce`); a paired phone is told once per chat it is answered in, under that chat.
 struct WaitTell {
     origin: String,
     delivery: Delivery,
@@ -523,9 +524,8 @@ struct WaitTell {
     wait: Wait,
     announce: bool,
     allow_once: bool,
-    /// The origin session's own title and conversation: the phone's push is about it.
-    origin_title: String,
-    origin_fields: SessionFields,
+    push_title: String,
+    push_text: String,
     agent_home: Option<String>,
     fields: SessionFields,
 }
@@ -770,12 +770,12 @@ impl Ctx {
             None => None,
         };
         let push = ThreadEvent {
-            thread_id: tell.origin.clone(),
+            thread_id: tell.target.clone(),
             event,
             approval,
-            conversation: self.conversation(&tell.origin, &tell.origin_fields).await,
-            title: Self::push_title(if tell.origin_title.is_empty() { DEFAULT_TITLE } else { &tell.origin_title }),
-            body_markdown: if tell.wait == Wait::Question { QUESTION_PUSH_TEXT.to_owned() } else { String::new() },
+            conversation: self.conversation(&tell.target, &tell.fields).await,
+            title: Self::push_title(if tell.push_title.is_empty() { DEFAULT_TITLE } else { &tell.push_title }),
+            body_markdown: tell.push_text.clone(),
             now_ms: (self.env.now_ms)(),
         };
         self.tell(toast.as_ref(), push, tell.delivery).await;
@@ -1165,7 +1165,12 @@ impl Notifier {
         // A sub-agent's request is answered in the top-level chat it shows in.
         let target = approval.get("surfaceSessionId").and_then(Value::as_str).filter(|id| !id.is_empty()).unwrap_or(session_id).to_owned();
         let row = self.rows.get(&target).cloned();
-        let origin_row = self.rows.get(session_id).cloned();
+        // Another session that shows this approval in the same chat has told the phones of it.
+        let told =
+            self.waits.iter().any(|(shown, id)| shown != session_id && *id == key && self.waits_live.get(shown).is_some_and(|told| told.target == target));
+        if told {
+            return;
+        }
         let delivery = Delivery::new(target.clone());
         self.waits_live.insert(session_id.to_owned(), delivery.clone());
         let mut tell = WaitTell {
@@ -1176,8 +1181,8 @@ impl Notifier {
             wait,
             announce,
             allow_once: wait == Wait::Approval && allow_once_decision(approval).is_some(),
-            origin_title: String::new(),
-            origin_fields: SessionFields::default(),
+            push_title: String::new(),
+            push_text: if wait == Wait::Question { QUESTION_PUSH_TEXT.to_owned() } else { approval_push_text(approval) },
             agent_home: None,
             fields: SessionFields::default(),
         };
@@ -1188,19 +1193,10 @@ impl Notifier {
                 .run(async {
                     let row = match row {
                         Some(row) => Some(row),
-                        None if tell.announce || tell.origin == tell.target => ctx.lookup_row(&tell.target).await,
-                        None => None,
+                        None => ctx.lookup_row(&tell.target).await,
                     };
-                    let origin_row = match origin_row {
-                        Some(row) => Some(row),
-                        None if tell.origin == tell.target => row.clone(),
-                        None => ctx.lookup_row(&tell.origin).await,
-                    };
-                    if let Some(origin) = &origin_row {
-                        tell.origin_title = origin.push_title.clone();
-                        tell.origin_fields = origin.fields.clone();
-                    }
                     if let Some(target) = &row {
+                        tell.push_title = target.push_title.clone();
                         tell.agent_home = target.agent_home.clone();
                         tell.fields = target.fields.clone();
                     }
@@ -1252,6 +1248,13 @@ pub fn blocked_goal_key(goal: Option<&Value>) -> Option<String> {
         Some(other) => mixdog_js::value_to_string(other),
     };
     Some(format!("{}:blocked:{}", text(goal.get("id"), "goal"), text(goal.get("blocker"), "")))
+}
+
+/// Who asks for what, as the card's own first line words it (mixdog-acp `card_text`). Any other reason may quote a command
+/// or a name, which a lock screen must not show.
+fn approval_push_text(approval: &Value) -> String {
+    let line = approval.get("reason").and_then(Value::as_str).and_then(|reason| reason.lines().next()).unwrap_or_default().trim();
+    if line.ends_with("승인을 요청합니다") { line.to_owned() } else { APPROVAL_PUSH_TEXT.to_owned() }
 }
 
 /// `String(approval.id ?? 'pending')`.

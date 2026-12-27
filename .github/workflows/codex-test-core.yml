@@ -48,4 +48,4 @@ jobs:
           targets: x86_64-pc-windows-msvc
       - name: Test the changed crates
         shell: bash
-        run: cargo test --locked --manifest-path native/core/Cargo.toml -p mixdog-acp -p mixdog-core-rooms --target x86_64-pc-windows-msvc
+        run: cargo test --locked --manifest-path native/core/Cargo.toml -p mixdog-acp -p mixdog-core-rooms -p mixdog-daemon-domain-hosts -p mixdog-core-session --no-fail-fast --target x86_64-pc-windows-msvc

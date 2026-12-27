@@ -907,7 +907,7 @@ async fn a_waits_push_carries_the_approval_and_a_wait_answered_during_the_hold_i
     assert_eq!(pushed.len(), 2);
     let approval = pushed.iter().find(|push| push.event == Event::Approval).unwrap();
     assert_eq!(approval.approval, Some(PushApproval { id: "a1".into(), allow_once: true }));
-    assert_eq!((approval.title.as_str(), approval.body.as_str()), ("Fix the bug", ""));
+    assert_eq!((approval.title.as_str(), approval.body.as_str()), ("Fix the bug", "승인을 기다리고 있습니다"));
     let asked = pushed.iter().find(|push| push.event == Event::Question).unwrap();
     assert_eq!((asked.approval.clone(), asked.body.as_str()), (None, "에이전트가 질문했습니다"));
 
@@ -949,25 +949,27 @@ async fn only_a_regular_approval_can_produce_an_actionable_phone_push() {
     assert_eq!(pushes[0].approval, Some(PushApproval { id: "tool".into(), allow_once: true }));
 }
 
-/// PN `onSessionState`: a phone is told a wait once per session that shows it, under that session's own title and thread (a
-/// hand-off's copies and a sub-agent's docked request each push), while this PC's toast is once per approval.
+/// A phone is told a wait once, under the chat it is answered in, however many sessions show it there; the push says who asks
+/// for what in the card's own first line, and nothing of the rest.
 #[tokio::test(start_paused = true)]
-async fn a_phone_is_told_a_wait_once_per_session_that_shows_it() {
+async fn a_phone_is_told_a_wait_once_as_the_chat_it_is_answered_in() {
     let rig = rig_with_chats();
     rig.phone("phone", DevicePreferences::default());
-    let copy = json!({ "id": "a1", "kind": "approval", "name": "shell", "surfaceSessionId": "code" });
+    let reason = "클로드가 명령 실행 승인을 요청합니다\n하려는 일(AI의 설명): 홍길동 자료 열기";
+    let copy = json!({ "id": "a1", "kind": "approval", "name": "shell", "surfaceSessionId": "code", "reason": reason });
     rig.input.session_state(waiting("task", copy.clone()));
     rig.input.session_state(waiting("code", copy.clone()));
     rig.input.session_state(waiting("task", copy));
     advance(0).await;
     assert_eq!(rig.toasts().len(), 1, "this PC's toast is once per approval");
-    let mut pushed: Vec<(String, String)> = rig.pushes().iter().map(|push| (push.thread_id.clone(), push.title.clone())).collect();
-    pushed.sort();
-    assert_eq!(
-        pushed,
-        [("code".to_owned(), "Fix the bug".to_owned()), ("task".to_owned(), "Release notes".to_owned())],
-        "one push per session, under that session",
-    );
+    let pushed: Vec<(String, String, String)> = rig.pushes().iter().map(|push| (push.thread_id.clone(), push.title.clone(), push.body.clone())).collect();
+    assert_eq!(pushed, [("code".to_owned(), "Fix the bug".to_owned(), "클로드가 명령 실행 승인을 요청합니다".to_owned())], "one push, under the chat",);
+
+    let other = json!({ "id": "a2", "kind": "approval", "name": "shell", "reason": "rm 홍길동.hwp" });
+    rig.input.session_state(waiting("task", other));
+    advance(0).await;
+    let last = rig.pushes().pop().unwrap();
+    assert_eq!((last.thread_id.as_str(), last.body.as_str()), ("task", "승인을 기다리고 있습니다"), "another reason stays on the card");
 }
 /// PN `pendingInputKey`: a blocked goal is told once, to a phone only, until it clears.
 #[tokio::test(start_paused = true)]

@@ -711,3 +711,51 @@ async fn taking_a_secrets_page_over_holds_the_browser_without_a_gap_and_a_stop_f
         eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load().is_none().then_some(())).await;
     }
 }
+
+/// A phone's notification of a sub-agent's approval names the chat it is answered in: its Deny and Allow reach the sub-agent
+/// from that chat, and from no other.
+#[tokio::test(start_paused = true)]
+async fn a_notification_answered_in_the_chat_reaches_the_sub_agent_that_asked() {
+    use crate::session::tests::request;
+    use crate::session::tests::start_with_session;
+    for action in ["deny", "allow"] {
+        let rig = Rig::new();
+        rig.set_script(Arc::new(|run| {
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                let _ = run
+                    .port
+                    .request(ApprovalAsk {
+                        kind: ApprovalKind::Tool,
+                        call_id: None,
+                        tool: Some("shell".into()),
+                        action_kind: None,
+                        reason: None,
+                        payload: json!({ "name": "shell", "kind": "approval", "args": { "command": "ls" } }),
+                        remember: Vec::new(),
+                        expires_after: None,
+                    })
+                    .await;
+                RunOutcome::Interrupted
+            })
+        }));
+        let directory = SessionDirectory::new(rig.deps());
+        let lead = start_thread(&directory).await;
+        let other = start_with_session(&directory, json!({})).await;
+        let parent = lead.id.as_str();
+        let worker = start_with_session(&directory, json!({ "owner": "agent", "agent": "worker", "parentSessionId": parent, "ownerSessionId": parent })).await;
+        turn(&worker, "work", "op-1").await;
+        let asked = eventually_on!(&[&worker.cell.stepped], || cards(&rig).0.first().cloned()).await;
+        let answer = async |thread: &str, op: &str| {
+            let params = json!({ "threadId": thread, "approvalId": card_id(&asked.0), "action": action });
+            match directory.request(request("thread/approval/answerNotification", params, op)).await.expect("answered") {
+                mixdog_core_api::Reply::Value(value) => value["outcome"].clone(),
+                _ => panic!("a value"),
+            }
+        };
+        assert_ne!(answer(other.id.as_str(), "op-2").await, "answered", "another chat answers nothing");
+        assert!(directory.member_approval(&worker.id).is_some(), "still waiting");
+        assert_eq!(answer(parent, "op-3").await, "answered", "{action}");
+        eventually_on!(&[&worker.cell.stepped], || cards(&rig).1.contains(&asked).then_some(())).await;
+    }
+}

@@ -200,6 +200,8 @@ impl Reply<'_> {
                 "reason": reason,
                 "agent": { "id": preset.id, "label": preset.label },
                 "untitled": title.is_none(),
+                // The first line of `reason` is this build's own words: a phone's notification may show it.
+                "worded": preset.quirks.session_mode.is_some(),
                 "lastingOnly": lasting_only,
             }),
             // "Session" is Mixdog's to remember, offered for what the policy remembers; "Always" is the agent's own

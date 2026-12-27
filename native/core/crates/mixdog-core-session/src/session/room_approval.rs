@@ -227,6 +227,9 @@ fn human_request_fields(input: &Obj) -> Obj {
         if flag(input, "untitled") {
             fields.insert("untitled".into(), json!(true));
         }
+        if flag(input, "worded") {
+            fields.insert("worded".into(), json!(true));
+        }
         if flag(input, "lastingOnly") {
             fields.insert("lastingOnly".into(), json!(true));
         }

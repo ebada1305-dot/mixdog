@@ -302,6 +302,7 @@ fn an_untitled_external_agent_approval_keeps_its_metadata_and_empty_reason() {
                 "reason": null,
                 "agent": { "id": "antigravity", "label": "Antigravity" },
                 "untitled": true,
+                "worded": true,
                 "lastingOnly": lasting_only,
             }),
             remember,
@@ -317,6 +318,7 @@ fn an_untitled_external_agent_approval_keeps_its_metadata_and_empty_reason() {
     assert_eq!(card["reason"], json!(""));
     assert_eq!(card["agent"], json!({ "id": "antigravity", "label": "Antigravity" }));
     assert_eq!(card["untitled"], json!(true));
+    assert_eq!(card["worded"], json!(true));
     assert_eq!(card.get("lastingOnly"), None);
     assert_eq!(card["remember"], json!(["once", "session", "always"]));
     assert!(crate::session::approval_notification::allow_once_decision(&card).is_some());

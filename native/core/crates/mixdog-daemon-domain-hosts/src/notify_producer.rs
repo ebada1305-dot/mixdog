@@ -1250,11 +1250,12 @@ pub fn blocked_goal_key(goal: Option<&Value>) -> Option<String> {
     Some(format!("{}:blocked:{}", text(goal.get("id"), "goal"), text(goal.get("blocker"), "")))
 }
 
-/// Who asks for what, as the card's own first line words it (mixdog-acp `card_text`). Any other reason may quote a command
-/// or a name, which a lock screen must not show.
+/// Who asks for what: the first line of a reason Mixdog worded itself (`worded`, mixdog-acp `card_text`). Any other reason may
+/// quote a command or a name, which a lock screen must not show.
 fn approval_push_text(approval: &Value) -> String {
-    let line = approval.get("reason").and_then(Value::as_str).and_then(|reason| reason.lines().next()).unwrap_or_default().trim();
-    if line.ends_with("승인을 요청합니다") { line.to_owned() } else { APPROVAL_PUSH_TEXT.to_owned() }
+    let worded = approval.get("worded") == Some(&Value::Bool(true));
+    let line = approval.get("reason").and_then(Value::as_str).filter(|_| worded).and_then(|reason| reason.lines().next());
+    line.filter(|line| !line.trim().is_empty()).unwrap_or(APPROVAL_PUSH_TEXT).trim().to_owned()
 }
 
 /// `String(approval.id ?? 'pending')`.

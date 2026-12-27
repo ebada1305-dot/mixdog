@@ -956,7 +956,7 @@ async fn a_phone_is_told_a_wait_once_as_the_chat_it_is_answered_in() {
     let rig = rig_with_chats();
     rig.phone("phone", DevicePreferences::default());
     let reason = "클로드가 명령 실행 승인을 요청합니다\n하려는 일(AI의 설명): 홍길동 자료 열기";
-    let copy = json!({ "id": "a1", "kind": "approval", "name": "shell", "surfaceSessionId": "code", "reason": reason });
+    let copy = json!({ "id": "a1", "kind": "approval", "name": "shell", "surfaceSessionId": "code", "reason": reason, "worded": true });
     rig.input.session_state(waiting("task", copy.clone()));
     rig.input.session_state(waiting("code", copy.clone()));
     rig.input.session_state(waiting("task", copy));
@@ -965,7 +965,7 @@ async fn a_phone_is_told_a_wait_once_as_the_chat_it_is_answered_in() {
     let pushed: Vec<(String, String, String)> = rig.pushes().iter().map(|push| (push.thread_id.clone(), push.title.clone(), push.body.clone())).collect();
     assert_eq!(pushed, [("code".to_owned(), "Fix the bug".to_owned(), "클로드가 명령 실행 승인을 요청합니다".to_owned())], "one push, under the chat",);
 
-    let other = json!({ "id": "a2", "kind": "approval", "name": "shell", "reason": "rm 홍길동.hwp" });
+    let other = json!({ "id": "a2", "kind": "approval", "name": "shell", "reason": "rm 홍길동.hwp 승인을 요청합니다" });
     rig.input.session_state(waiting("task", other));
     advance(0).await;
     let last = rig.pushes().pop().unwrap();

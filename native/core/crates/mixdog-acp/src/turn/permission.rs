@@ -1,5 +1,6 @@
 //! The agent's permission requests: the user's approval, and the option the agent is answered with.
 
+use super::card_text::card_text;
 use super::*;
 
 /// The option the agent is answered with for how the user's approval ended, by the options' kinds. The agent's
@@ -118,7 +119,8 @@ impl Reply<'_> {
         let Some(agent_id) = Box::pin(self.call_card(&request)).await? else { return Ok(outcome(None)) };
         let call = &self.calls[&agent_id];
         let name = call.tool.name(self.cards());
-        let key = call.tool.grant_key(self.agent());
+        // An agent under rules of its own asks only what the user is to be asked each time: nothing of it is remembered.
+        let key = call.tool.grant_key(self.agent()).filter(|_| self.session.preset.quirks.session_options.is_none());
         // Whether an allowed call may be answered without the card: not for an agent whose preset leaves each one to
         // the user, but for the work folder's files where the preset says so.
         let quirks = &self.session.preset.quirks;
@@ -182,18 +184,20 @@ impl Reply<'_> {
         let title = Some(call.tool.title.clone()).filter(|title| !title.is_empty());
         let shown = title.clone().unwrap_or_else(|| name.clone());
         let preset = &self.session.preset;
+        // A preset of this build's own, which pins its mode, words the card itself.
+        let reason = if preset.quirks.session_mode.is_some() { Some(card_text(&preset.id, &preset.label, &request, &call.tool)) } else { title.clone() };
         let ask = ApprovalAsk {
             kind: ApprovalKind::Tool,
             call_id: Some(ToolCallId::from(call.id.clone())),
             tool: Some(name.clone()),
             action_kind: None,
-            reason: title.clone(),
+            reason: reason.clone(),
             payload: json!({
                 "name": name,
                 "args": call.tool.arguments(),
                 "cwd": self.cwd,
                 "kind": "approval",
-                "reason": title,
+                "reason": reason,
                 "agent": { "id": preset.id, "label": preset.label },
                 "untitled": title.is_none(),
                 "lastingOnly": lasting_only,

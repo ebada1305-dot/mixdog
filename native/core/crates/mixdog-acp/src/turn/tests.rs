@@ -4524,6 +4524,41 @@ async fn claude_asks_with(work: &std::path::Path, tool_call: Value, unasked: boo
     (answer["outcome"]["optionId"].clone(), cards.load(std::sync::atomic::Ordering::SeqCst))
 }
 
+/// Under its own rules Claude asks only of what the user wants to be asked each time: an approval kept for the session
+/// covers every command, so it answers none of these and is not offered.
+#[tokio::test]
+async fn an_approval_kept_for_the_session_answers_nothing_claude_asks_under_its_own_rules() {
+    let command = json!({ "toolCallId": "c1", "name": "Bash", "title": "Run", "kind": "execute", "status": "pending", "rawInput": { "command": "rm a" },
+        "_meta": { "claudeCode": { "toolName": "Bash" } } });
+    for (rules, cards_expected) in [(None, 0), (Some(json!({ "claudeCode": {} })), 1)] {
+        let (mut session, _written, _events, _incoming) = interactive_session().await;
+        {
+            let session = Arc::get_mut(&mut session).expect("the test's own session");
+            session.preset.quirks.session_mode = Some("auto".into());
+            session.preset.quirks.session_options = rules;
+            session.preset.quirks.always_ask_user = true;
+        }
+        let agent = session.preset.id.clone();
+        let cards = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = cards.clone();
+        let surface: Arc<dyn TurnSurface> = Arc::new(TestApproveSurface::new(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ApprovalResolution::Unavailable { at: 0 }
+        }));
+        let ctx = test_context(CancellationToken::new());
+        let (launched, _rows) = tokio::sync::mpsc::unbounded_channel();
+        let mut reply = Reply::new(&session, surface, &ctx, launched);
+        let params = json!({ "toolCall": command, "options": [
+            { "optionId": "once", "name": "Allow", "kind": "allow_once" }, { "optionId": "no", "name": "Reject", "kind": "reject_once" }] });
+        reply.permission(&params).await.expect("asked");
+        let key = reply.calls.values().next().expect("the call").tool.grant_key(&agent).expect("a command is remembered");
+        session.grants.lock().unwrap().insert(key);
+        cards.store(0, std::sync::atomic::Ordering::SeqCst);
+        reply.permission(&params).await.expect("answered");
+        assert_eq!(cards.load(std::sync::atomic::Ordering::SeqCst), cards_expected);
+    }
+}
+
 fn file_call(kind: &str, file: &std::path::Path) -> Value {
     let file = file.to_string_lossy();
     json!({ "toolCallId": "c1", "title": "a file", "kind": kind, "status": "pending",

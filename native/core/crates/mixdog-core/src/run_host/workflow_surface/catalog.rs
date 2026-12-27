@@ -68,6 +68,23 @@ fn agent_catalog<'a>(agents: impl Iterator<Item = &'a Listed>) -> String {
         .join("\n")
 }
 
+/// The catalog of the delegatable agents that are no contacts, as a coding Lead's prompt lists them.
+pub(crate) async fn sub_agent_roles(agents: &AgentDefinitions) -> Result<String, SurfaceFailure> {
+    Ok(agent_catalog(listed(agents).await?.iter().filter(|agent| !agent.contact())))
+}
+
+/// The delegatable agents with their definitions. A scan or definition read that cannot run is
+/// a typed failure, not an empty roster.
+async fn listed(agents: &AgentDefinitions) -> Result<Vec<Listed>, SurfaceFailure> {
+    let failed = |what: &str, error: &dyn std::fmt::Display| SurfaceFailure(format!("the agent {what} could not be read: {error}"));
+    let mut listed = Vec::new();
+    for id in agents.delegatable_agent_ids().await.map_err(|error| failed("list", &error))? {
+        let definition = agents.load(&id).await.map_err(|error| failed(&format!("definition of \"{id}\""), &error))?;
+        listed.push(Listed { id, definition });
+    }
+    Ok(listed)
+}
+
 fn titled(title: &str, body: &str) -> String {
     if body.is_empty() { String::new() } else { format!("{title}\n\n{body}") }
 }
@@ -86,17 +103,6 @@ impl LeadPrompt {
         Self { agents, texts, lane, data: data.into() }
     }
 
-    /// The delegatable agents with their definitions. A scan or definition read that cannot run is
-    /// a typed failure, not an empty roster.
-    async fn listed(&self) -> Result<Vec<Listed>, SurfaceFailure> {
-        let failed = |what: &str, error: &dyn std::fmt::Display| SurfaceFailure(format!("the agent {what} could not be read: {error}"));
-        let mut listed = Vec::new();
-        for id in self.agents.delegatable_agent_ids().await.map_err(|error| failed("list", &error))? {
-            let definition = self.agents.load(&id).await.map_err(|error| failed(&format!("definition of \"{id}\""), &error))?;
-            listed.push(Listed { id, definition });
-        }
-        Ok(listed)
-    }
 
     /// `mixyDisplayName()`, read anew; a lane that cannot run the read is a typed failure.
     async fn mixy_name(&self) -> Result<String, SurfaceFailure> {
@@ -108,7 +114,7 @@ impl LeadPrompt {
 
     /// `leadPromptParts` for `mode` (`configuredOrchestrationMode` of the config).
     pub async fn lead_prompt_parts(&self, mode: &str, agent_mode: bool, agent_id: &str) -> Result<LeadParts, SurfaceFailure> {
-        let listed = self.listed().await?;
+        let listed = listed(&self.agents).await?;
         if !agent_mode {
             // Bots are never a coding Lead's agents: only agent-mode Leads hand them work.
             let workflow: Vec<&Listed> = listed.iter().filter(|agent| !agent.contact()).collect();

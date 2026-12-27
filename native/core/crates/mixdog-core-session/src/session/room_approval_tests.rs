@@ -720,6 +720,7 @@ async fn taking_a_secrets_page_over_holds_the_browser_without_a_gap_and_a_stop_f
 async fn a_notification_answered_in_the_chat_reaches_the_sub_agent_that_asked() {
     use crate::session::tests::request;
     use crate::session::tests::start_with_session;
+    use mixdog_core_api::ThreadDirectory;
     for action in ["deny", "allow"] {
         let rig = Rig::new();
         rig.set_script(Arc::new(|run| {
